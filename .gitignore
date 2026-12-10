@@ -1,0 +1,28 @@
+# Secrets & local env
+.env
+.env.*
+!.env.example
+
+# LLM cache & eval outputs
+.cache/
+evals/results/
+
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+build/
+dist/
+
+# Shared runtime state
+deploys.jsonl
+chaos/state.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
