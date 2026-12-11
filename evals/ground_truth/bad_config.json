@@ -1,0 +1,10 @@
+{
+  "fault_id": "bad_config",
+  "target_service": "orders",
+  "category": "bad_config",
+  "mechanism": "config change sets orders DB_POOL_SIZE=1",
+  "params": {"db_pool_size": 1},
+  "commit_sha": null,
+  "expected_symptoms": ["orders logs timeout waiting for database connection", "db_pool_in_use pegged at max", "latency up"],
+  "max_wait_for_alert_s": 180
+}

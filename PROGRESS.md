@@ -6,8 +6,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 
 ## Current state
 
-- Active milestone: M2
-- Last verified milestone: M1
+- Active milestone: M3
+- Last verified milestone: M2
 - Blockers: none
 
 ## Milestones and acceptance checks
@@ -29,12 +29,12 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 - [x] JSON logs match the contract format
 
 ### M2: Fault injection and ground truth
-- [ ] `chaos/` middleware reads `/chaos/state.json`; hooks are NOT inside business logic
-- [ ] `faults/cli.py inject <fault_id>` and `reset` work for all five faults
-- [ ] `bad_commit` creates a real Git commit with a realistic message and `scripts/deploy.sh` records a deploy event in `deploys.jsonl`; `bad_config` records a config change
-- [ ] Ground truth files exist in `evals/ground_truth/`
-- [ ] Check: for each fault, inject, run load for 2 minutes, confirm the expected symptom with curl or logs (record in decisions log); `reset` restores baseline
-- [ ] Check: `grep -ri -E "fault|inject|chaos|simulat" services/ ` shows no revealing words in agent-visible code, logs or commit messages
+- [x] `chaos/` middleware reads `/chaos/state.json`; hooks are NOT inside business logic
+- [x] `faults/cli.py inject <fault_id>` and `reset` work for all five faults
+- [x] `bad_commit` creates a real Git commit with a realistic message and `scripts/deploy.sh` records a deploy event in `deploys.jsonl`; `bad_config` records a config change
+- [x] Ground truth files exist in `evals/ground_truth/`
+- [x] Check: for each fault, inject, run load for 2 minutes, confirm the expected symptom with curl or logs (owner verified); `reset` restores baseline
+- [x] Check: `grep -ri -E "fault|inject|chaos|simulat" services/ ` shows no revealing words in agent-visible code, logs or commit messages
 
 ### M3: Observability stack
 - [ ] `docker compose --profile app --profile obs up -d` runs collector, Prometheus, Loki, Jaeger, Grafana
@@ -93,6 +93,9 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | M0 | Primary `gemini-4-hydrogen`; free-tier fallback `gemini-3.8-flash` | Verified via `GET /v1beta/models` and free-tier docs; paid `gemini-4-carbon`/`neon` excluded |
 | 2026-12-11 | M1 | Use async `httpx` script (`loadgen/run.py`) instead of Locust; shared `services/Dockerfile` and `common/service_base.py` | Simpler, lower RAM, exact `LOAD_RPS` pacing, no code duplication across 4 services |
 | 2026-12-11 | M1 | Pass explicit non-secret env vars in `docker-compose.yml` instead of `env_file: .env` | Keeps `.env` keys isolated from target services and avoids `export ` parsing issues in Compose |
+| 2026-12-11 | M2 | Move `Dockerfile` to repo root and bind-mount `./chaos:/chaos:ro` | Keeps `services/` free of revealing `chaos` strings and avoids Windows single-file mount inode issues |
+| 2026-12-11 | M2 | Seed 200k `payments` rows and use exponential load pacing in `loadgen/run.py` | Produces genuine unindexed query latency (`bad_commit`) and realistic DB pool contention (`bad_config`) without fake sleeps |
+| 2026-12-11 | M2 | Owner verified all 5 faults (`slow_dependency`, `error_spike`, `memory_leak`, `bad_commit`, `bad_config`) and `reset` | Confirmed symptoms and clean `services/` grep check |
 
 ## Cost audit (must stay at $0)
 
@@ -122,3 +125,4 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 |---|---|---|
 | 2026-12-11 | Completed M0 scaffold, contracts, LLM client, unit tests, and live smoke check | Start M1 (target app and load) |
 | 2026-12-11 | Completed M1 4-service FastAPI + Postgres stack, compose profile `app`, and `httpx` loadgen | Start M2 (fault injection and ground truth) |
+| 2026-12-11 | Completed M2 chaos middleware, fault CLI, deploy/reset scripts, and ground truth | Start M3 (observability stack) |
