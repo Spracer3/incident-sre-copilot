@@ -1,0 +1,10 @@
+{
+  "fault_id": "error_spike",
+  "target_service": "inventory",
+  "category": "error_spike",
+  "mechanism": "returns HTTP 500 for 30% of POST /reserve calls",
+  "params": {"error_rate": 0.30},
+  "commit_sha": null,
+  "expected_symptoms": ["orders and gateway 5xx rate up", "orders logs inventory request failed"],
+  "max_wait_for_alert_s": 180
+}

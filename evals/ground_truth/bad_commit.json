@@ -1,0 +1,13 @@
+{
+  "fault_id": "bad_commit",
+  "target_service": "payment",
+  "category": "bad_commit",
+  "mechanism": "Git commit changes payment order_id lookup query so idx_payments_order_id is not used",
+  "params": {},
+  "commit_sha": null,
+  "expected_symptoms": [
+    "payment DB query latency up after deploy",
+    "no error spike at first"
+  ],
+  "max_wait_for_alert_s": 180
+}

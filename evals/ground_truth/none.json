@@ -1,0 +1,10 @@
+{
+  "fault_id": "none",
+  "target_service": "none",
+  "category": "none",
+  "mechanism": "control scenario with normal operation",
+  "params": {},
+  "commit_sha": null,
+  "expected_symptoms": [],
+  "max_wait_for_alert_s": 180
+}
