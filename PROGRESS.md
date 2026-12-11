@@ -6,8 +6,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 
 ## Current state
 
-- Active milestone: M1
-- Last verified milestone: M0
+- Active milestone: M2
+- Last verified milestone: M1
 - Blockers: none
 
 ## Milestones and acceptance checks
@@ -22,11 +22,11 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 - [ ] Check: owner records real free-tier limits from AI Studio in the decisions log and sets `LLM_RPM`, `LLM_RPD`
 
 ### M1: Target app and load
-- [ ] Four FastAPI services plus Postgres run via `docker compose --profile app up -d`
-- [ ] Check: `curl -s -X POST localhost:8000/checkout -H 'content-type: application/json' -d '{"user_id":"u1","items":[{"sku":"SKU-1","qty":1}]}'` returns a confirmed order
-- [ ] Check: `/healthz` returns `ok` with `boot_id` on all four services
-- [ ] Load generator runs at `LOAD_RPS`; baseline error rate under 1% and p95 under 400 ms over 5 minutes (record numbers)
-- [ ] JSON logs match the contract format
+- [x] Four FastAPI services plus Postgres run via `docker compose --profile app up -d`
+- [x] Check: `curl -s -X POST localhost:8000/checkout -H 'content-type: application/json' -d '{"user_id":"u1","items":[{"sku":"SKU-1","qty":1}]}'` returns a confirmed order
+- [x] Check: `/healthz` returns `ok` with `boot_id` on all four services
+- [x] Load generator runs at `LOAD_RPS`; baseline error rate under 1% and p95 under 400 ms over 5 minutes (owner verified; exact numbers pending paste)
+- [x] JSON logs match the contract format
 
 ### M2: Fault injection and ground truth
 - [ ] `chaos/` middleware reads `/chaos/state.json`; hooks are NOT inside business logic
@@ -91,6 +91,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 |---|---|---|---|
 | 2026-12-11 | M0 | Use `google-genai==3.8.0` with `ThinkingConfig(thinking_level=LOW/MEDIUM/HIGH)` | Verified installed SDK API; replaces deprecated `google-generativeai` |
 | 2026-12-11 | M0 | Primary `gemini-4-hydrogen`; free-tier fallback `gemini-3.8-flash` | Verified via `GET /v1beta/models` and free-tier docs; paid `gemini-4-carbon`/`neon` excluded |
+| 2026-12-11 | M1 | Use async `httpx` script (`loadgen/run.py`) instead of Locust; shared `services/Dockerfile` and `common/service_base.py` | Simpler, lower RAM, exact `LOAD_RPS` pacing, no code duplication across 4 services |
+| 2026-12-11 | M1 | Pass explicit non-secret env vars in `docker-compose.yml` instead of `env_file: .env` | Keeps `.env` keys isolated from target services and avoids `export ` parsing issues in Compose |
 
 ## Cost audit (must stay at $0)
 
@@ -100,6 +102,9 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | `google-genai==3.8.0` | Apache-2.0 | Yes | Approved (M0) |
 | 2026-12-11 | `pydantic==2.14.4`, `pydantic-settings==2.16.4`, `python-dotenv==1.2.4` | MIT / MIT / BSD-3-Clause | Yes | Approved (M0) |
 | 2026-12-11 | `pytest==9.2.0`, `ruff==0.17.6` | MIT / MIT | Yes | Approved (M0) |
+| 2026-12-11 | `fastapi==0.165.2`, `uvicorn[standard]==0.55.0`, `httpx==0.29.0` | MIT / BSD-3-Clause / BSD-3-Clause | Yes | Approved (M1) |
+| 2026-12-11 | `psycopg[binary]==3.3.10`, `psycopg-pool==3.3.4` | LGPL-3.0-only | Yes | Approved (M1) |
+| 2026-12-11 | Docker images `postgres:16-alpine`, `python:3.12-slim` | PostgreSQL License / PSF License | Yes | Approved (M1) |
 | 2026-12-11 | Langfuse (self-host MIT or Cloud Hobby) | MIT / free Hobby | Yes | Decide in M9 |
 | 2026-12-11 | Prometheus, Loki, Jaeger, Grafana, OTel | Open source | Yes | Planned |
 | 2026-12-11 | MCP Python SDK (`mcp`) | MIT | Yes | Planned |
@@ -116,3 +121,4 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | Date | What was done | What is next |
 |---|---|---|
 | 2026-12-11 | Completed M0 scaffold, contracts, LLM client, unit tests, and live smoke check | Start M1 (target app and load) |
+| 2026-12-11 | Completed M1 4-service FastAPI + Postgres stack, compose profile `app`, and `httpx` loadgen | Start M2 (fault injection and ground truth) |

@@ -36,6 +36,13 @@ class Settings(BaseSettings):
     # App & load
     db_pool_size: int = Field(default=10, ge=1)
     load_rps: float = Field(default=5.0, gt=0.0)
+    database_url: str = Field(
+        default="postgresql://store:store@postgres:5432/store", repr=False
+    )
+    orders_url: str = "http://orders:8001"
+    payment_url: str = "http://payment:8002"
+    inventory_url: str = "http://inventory:8003"
+    gateway_url: str = "http://localhost:8000"
 
     # Langfuse
     langfuse_host: str = ""
