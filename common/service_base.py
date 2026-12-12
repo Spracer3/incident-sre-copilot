@@ -13,6 +13,7 @@ from fastapi.responses import JSONResponse
 
 from common.contracts import ErrorResponse, HealthResponse, ServiceName
 from common.logging import ServiceLogger
+from common.telemetry import current_trace_ids, init_telemetry, record_request
 
 
 def create_service_app(
@@ -28,26 +29,40 @@ def create_service_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         log.info("service starting", extra=startup_config or {})
-        if lifespan_hook is not None:
-            async with lifespan_hook(app):
+        try:
+            if lifespan_hook is not None:
+                async with lifespan_hook(app):
+                    yield
+            else:
                 yield
-        else:
-            yield
-        log.info("service stopping")
+        finally:
+            log.info("service stopping")
+            telemetry.shutdown()
 
     app = FastAPI(title=f"store-{service.value}", lifespan=lifespan)
+    telemetry = init_telemetry(service=service, boot_id=boot_id, app=app)
 
     @app.middleware("http")
     async def _request_logging_middleware(request: Request, call_next: Any) -> Any:
-        trace_id = request.headers.get("x-trace-id") or uuid.uuid4().hex
-        span_id = uuid.uuid4().hex[:16]
+        otel_trace_id, otel_span_id = current_trace_ids()
+        trace_id = otel_trace_id or request.headers.get("x-trace-id") or uuid.uuid4().hex
+        span_id = otel_span_id or uuid.uuid4().hex[:16]
         request.state.trace_id = trace_id
         request.state.span_id = span_id
         t0 = time.monotonic()
         response = await call_next(request)
-        duration_ms = round((time.monotonic() - t0) * 1000, 2)
+        elapsed_s = time.monotonic() - t0
+        duration_ms = round(elapsed_s * 1000, 2)
         response.headers["x-trace-id"] = trace_id
         if request.url.path != "/healthz":
+            error_type = getattr(request.state, "error_type", None)
+            record_request(
+                service,
+                request.url.path,
+                response.status_code,
+                elapsed_s,
+                error_type=error_type,
+            )
             level = "ERROR" if response.status_code >= 500 else "INFO"
             log.log(
                 level,
@@ -61,8 +76,9 @@ def create_service_app(
         return response
 
     @app.exception_handler(HTTPException)
-    async def _http_exception_handler(_request: Request, exc: HTTPException) -> JSONResponse:
+    async def _http_exception_handler(request: Request, exc: HTTPException) -> JSONResponse:
         code = exc.detail if isinstance(exc.detail, str) else "http_error"
+        request.state.error_type = code
         return JSONResponse(
             status_code=exc.status_code,
             content=ErrorResponse(error=code).model_dump(),
@@ -70,6 +86,7 @@ def create_service_app(
 
     @app.exception_handler(Exception)
     async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
+        request.state.error_type = type(exc).__name__
         log.error(
             "unhandled exception",
             route=request.url.path,

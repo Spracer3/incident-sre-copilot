@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from common.config import get_settings
 from common.contracts import ServiceName
 from common.service_base import create_service_app
+from common.telemetry import db_span, record_db_pool
 
 settings = get_settings()
 
@@ -40,6 +41,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await pool.open()
     app.state.db_pool = pool
+    record_db_pool(ServiceName.PAYMENT, 0, 10)
     try:
         yield
     finally:
@@ -58,17 +60,34 @@ async def charge(payload: ChargeRequest, request: Request) -> ChargeResponse:
     payment_id = f"pay-{uuid.uuid4().hex[:12]}"
     async with request.app.state.db_pool.connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute(
+            async with db_span(
+                ServiceName.PAYMENT,
+                "insert_payment",
                 "INSERT INTO payments (payment_id, order_id, user_id, amount_cents, status) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (payment_id, payload.order_id, payload.user_id, payload.amount_cents, "charged"),
-            )
+                "VALUES (?, ?, ?, ?, ?)",
+            ):
+                await cur.execute(
+                    "INSERT INTO payments (payment_id, order_id, user_id, amount_cents, status) "
+                    "VALUES (%s, %s, %s, %s, %s)",
+                    (
+                        payment_id,
+                        payload.order_id,
+                        payload.user_id,
+                        payload.amount_cents,
+                        "charged",
+                    ),
+                )
             # Lookup by order_id per PRD section 7.
-            await cur.execute(
-                "SELECT payment_id, status FROM payments WHERE order_id = %s",
-                (payload.order_id,),
-            )
-            row = await cur.fetchone()
+            async with db_span(
+                ServiceName.PAYMENT,
+                "lookup_payment_by_order",
+                "SELECT payment_id, status FROM payments WHERE order_id = ?",
+            ):
+                await cur.execute(
+                    "SELECT payment_id, status FROM payments WHERE order_id = %s",
+                    (payload.order_id,),
+                )
+                row = await cur.fetchone()
         await conn.commit()
 
     if row is None:

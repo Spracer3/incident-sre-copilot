@@ -6,8 +6,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 
 ## Current state
 
-- Active milestone: M3
-- Last verified milestone: M2
+- Active milestone: M4
+- Last verified milestone: M3
 - Blockers: none
 
 ## Milestones and acceptance checks
@@ -37,12 +37,12 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 - [x] Check: `grep -ri -E "fault|inject|chaos|simulat" services/ ` shows no revealing words in agent-visible code, logs or commit messages
 
 ### M3: Observability stack
-- [ ] `docker compose --profile app --profile obs up -d` runs collector, Prometheus, Loki, Jaeger, Grafana
-- [ ] Check: Prometheus shows all metrics from `CONTRACTS.md` section 4 (record the real exported names)
-- [ ] Check: Loki query in Grafana returns service logs with `trace_id`
-- [ ] Check: Jaeger UI shows a multi-service trace (gateway, orders, payment, inventory)
-- [ ] Check: Grafana overview dashboard visibly changes when a fault is injected
-- [ ] RAM check: `docker stats --no-stream` recorded; total under about 6 GB
+- [x] `docker compose --profile app --profile obs up -d` runs collector, Prometheus, Loki, Jaeger, Grafana
+- [x] Check: Prometheus shows all metrics from `CONTRACTS.md` section 4 (`app_requests_total`, `app_request_duration_seconds_{bucket,count,sum}`, `app_memory_bytes`, `app_db_pool_in_use`, `app_db_pool_size`, `app_db_query_duration_seconds_{bucket,count,sum}`; `app_errors_total` emitted on >=400 responses)
+- [x] Check: Loki query in Grafana returns service logs with `trace_id`
+- [x] Check: Jaeger UI shows a multi-service trace (gateway, orders, payment, inventory)
+- [x] Check: Grafana overview dashboard visibly changes when a fault is injected
+- [x] RAM check: `docker stats --no-stream` recorded (~822.06 MiB total across reported 9 containers; well under 6 GB)
 
 ### M4: MCP server
 - [ ] All nine tools from `CONTRACTS.md` section 5 implemented, read-only, output capped, secrets redacted, `chaos/` and `evals/` paths filtered
@@ -96,6 +96,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | M2 | Move `Dockerfile` to repo root and bind-mount `./chaos:/chaos:ro` | Keeps `services/` free of revealing `chaos` strings and avoids Windows single-file mount inode issues |
 | 2026-12-11 | M2 | Seed 200k `payments` rows and use exponential load pacing in `loadgen/run.py` | Produces genuine unindexed query latency (`bad_commit`) and realistic DB pool contention (`bad_config`) without fake sleeps |
 | 2026-12-11 | M2 | Owner verified all 5 faults (`slow_dependency`, `error_spike`, `memory_leak`, `bad_commit`, `bad_config`) and `reset` | Confirmed symptoms and clean `services/` grep check |
+| 2026-12-12 | M3 | Use `opentelemetry-sdk==1.46.1` (`opentelemetry.logs` non-deprecated API), `/proc/self/statm` for RSS, and `db_span` helper | Avoids deprecated `_logs` API and extra `psutil`/DB packages while preserving exact `app_*` Prometheus names |
+| 2026-12-12 | M3 | Verified Prometheus exported names and `docker stats --no-stream` (~822.06 MiB across 9 reported containers) | Confirmed exact `app_*` metric names and RAM well under 6 GB target |
 
 ## Cost audit (must stay at $0)
 
@@ -108,8 +110,10 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | `fastapi==0.165.2`, `uvicorn[standard]==0.55.0`, `httpx==0.29.0` | MIT / BSD-3-Clause / BSD-3-Clause | Yes | Approved (M1) |
 | 2026-12-11 | `psycopg[binary]==3.3.10`, `psycopg-pool==3.3.4` | LGPL-3.0-only | Yes | Approved (M1) |
 | 2026-12-11 | Docker images `postgres:16-alpine`, `python:3.12-slim` | PostgreSQL License / PSF License | Yes | Approved (M1) |
+| 2026-12-12 | `opentelemetry-sdk==1.46.1`, `opentelemetry-exporter-otlp-proto-http==1.46.1`, `opentelemetry-instrumentation-fastapi==0.67b1`, `opentelemetry-instrumentation-httpx==0.67b1` | Apache-2.0 | Yes | Approved (M3) |
+| 2026-12-12 | `otel/opentelemetry-collector-contrib:latest`, `prom/prometheus:latest`, `jaegertracing/jaeger:latest` | Apache-2.0 | Yes | Approved (M3) |
+| 2026-12-12 | `grafana/loki:latest`, `grafana/grafana-oss:latest` | AGPL-3.0 | Yes | Approved (M3) |
 | 2026-12-11 | Langfuse (self-host MIT or Cloud Hobby) | MIT / free Hobby | Yes | Decide in M9 |
-| 2026-12-11 | Prometheus, Loki, Jaeger, Grafana, OTel | Open source | Yes | Planned |
 | 2026-12-11 | MCP Python SDK (`mcp`) | MIT | Yes | Planned |
 | 2026-12-11 | GitHub Actions (public repo, standard runners) | Free, unlimited | Yes | Planned |
 
@@ -126,3 +130,4 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | Completed M0 scaffold, contracts, LLM client, unit tests, and live smoke check | Start M1 (target app and load) |
 | 2026-12-11 | Completed M1 4-service FastAPI + Postgres stack, compose profile `app`, and `httpx` loadgen | Start M2 (fault injection and ground truth) |
 | 2026-12-11 | Completed M2 chaos middleware, fault CLI, deploy/reset scripts, and ground truth | Start M3 (observability stack) |
+| 2026-12-12 | Completed M3 OTel instrumentation, Collector, Prometheus, Loki, Jaeger, and Grafana dashboard | Start M4 (MCP server) |

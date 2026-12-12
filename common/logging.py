@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from common.contracts import LogLine, ServiceName
+from common.telemetry import current_trace_ids, emit_otel_log
 
 
 def utc_now_iso() -> str:
@@ -33,20 +34,30 @@ class ServiceLogger:
         span_id: str = "",
         extra: dict[str, Any] | None = None,
     ) -> None:
+        otel_trace_id, otel_span_id = current_trace_ids()
         entry = LogLine(
             ts=utc_now_iso(),
             level=level,
             service=self.service,
             message=message,
-            trace_id=trace_id,
-            span_id=span_id,
+            trace_id=otel_trace_id or trace_id,
+            span_id=otel_span_id or span_id,
             route=route,
             status=status,
             boot_id=self.boot_id,
             extra=extra or {},
         )
-        sys.stdout.write(json.dumps(entry.model_dump(mode="json"), separators=(",", ":")) + "\n")
+        line = json.dumps(entry.model_dump(mode="json"), separators=(",", ":"))
+        sys.stdout.write(line + "\n")
         sys.stdout.flush()
+        emit_otel_log(
+            level=level,
+            body=line,
+            service=self.service,
+            route=route,
+            status=status,
+            boot_id=self.boot_id,
+        )
 
     def info(self, message: str, **kwargs: Any) -> None:
         self.log("INFO", message, **kwargs)

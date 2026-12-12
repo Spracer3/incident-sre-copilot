@@ -19,11 +19,15 @@ services:
   inventory:
     build:
       context: .
-      dockerfile: services/Dockerfile
+      dockerfile: Dockerfile
     profiles: ["app", "all"]
+    restart: unless-stopped
     command: ["uvicorn", "services.inventory.app:app", "--host", "0.0.0.0", "--port", "8003", "--no-access-log"]
     environment:
       DATABASE_URL: postgresql://store:store@postgres:5432/store
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./chaos:/chaos:ro
     ports:
       - "8003:8003"
     depends_on:
@@ -39,11 +43,15 @@ services:
   payment:
     build:
       context: .
-      dockerfile: services/Dockerfile
+      dockerfile: Dockerfile
     profiles: ["app", "all"]
+    restart: unless-stopped
     command: ["uvicorn", "services.payment.app:app", "--host", "0.0.0.0", "--port", "8002", "--no-access-log"]
     environment:
       DATABASE_URL: postgresql://store:store@postgres:5432/store
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./chaos:/chaos:ro
     ports:
       - "8002:8002"
     depends_on:
@@ -59,14 +67,18 @@ services:
   orders:
     build:
       context: .
-      dockerfile: services/Dockerfile
+      dockerfile: Dockerfile
     profiles: ["app", "all"]
+    restart: unless-stopped
     command: ["uvicorn", "services.orders.app:app", "--host", "0.0.0.0", "--port", "8001", "--no-access-log"]
     environment:
       DATABASE_URL: postgresql://store:store@postgres:5432/store
       DB_POOL_SIZE: ${DB_POOL_SIZE:-10}
       INVENTORY_URL: http://inventory:8003
       PAYMENT_URL: http://payment:8002
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./chaos:/chaos:ro
     ports:
       - "8001:8001"
     depends_on:
@@ -86,11 +98,15 @@ services:
   gateway:
     build:
       context: .
-      dockerfile: services/Dockerfile
+      dockerfile: Dockerfile
     profiles: ["app", "all"]
+    restart: unless-stopped
     command: ["uvicorn", "services.gateway.app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
     environment:
       ORDERS_URL: http://orders:8001
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+    volumes:
+      - ./chaos:/chaos:ro
     ports:
       - "8000:8000"
     depends_on:
@@ -103,5 +119,75 @@ services:
       retries: 5
     mem_limit: 256m
 
+  loki:
+    image: grafana/loki:latest
+    profiles: ["obs", "all"]
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - ./observability/loki-config.yaml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    mem_limit: 512m
+
+  jaeger:
+    image: jaegertracing/jaeger:latest
+    profiles: ["obs", "all"]
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "16686:16686"
+    mem_limit: 512m
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    profiles: ["obs", "all"]
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./observability/otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    depends_on:
+      - loki
+      - jaeger
+    mem_limit: 384m
+
+  prometheus:
+    image: prom/prometheus:latest
+    profiles: ["obs", "all"]
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=2d"
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+    mem_limit: 384m
+
+  grafana:
+    image: grafana/grafana-oss:latest
+    profiles: ["obs", "all"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - loki
+      - jaeger
+    mem_limit: 384m
+
 volumes:
   pg_data:
+  loki_data:
+  prom_data:

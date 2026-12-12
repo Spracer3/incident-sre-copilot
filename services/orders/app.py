@@ -13,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Request
 from common.config import get_settings
 from common.contracts import CheckoutRequest, CheckoutResponse, ServiceName
 from common.service_base import create_service_app
+from common.telemetry import db_span, record_db_pool
 
 settings = get_settings()
 
@@ -24,10 +25,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         min_size=1,
         max_size=settings.db_pool_size,
         open=False,
-        timeout=1.5,
+        timeout=0.15,
     )
     await pool.open()
     app.state.db_pool = pool
+    record_db_pool(ServiceName.ORDERS, 0, settings.db_pool_size)
     # Orders -> inventory and orders -> payment timeouts are 2 s per CONTRACTS.md section 3.
     async with (
         httpx.AsyncClient(base_url=settings.inventory_url, timeout=2.0) as inv_client,
@@ -124,17 +126,41 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
         )
         raise HTTPException(status_code=502, detail="payment_failed")
 
-    # 3. Persist order in Postgres
+    # 3. Persist order in Postgres (check prior user payment history + insert order)
+    pool = request.app.state.db_pool
     try:
-        async with request.app.state.db_pool.connection() as conn:
+        stats = pool.get_stats()
+        max_conns = stats.get("pool_max", settings.db_pool_size)
+        in_use_now = max(0, stats.get("pool_size", 0) - stats.get("pool_available", 0))
+        record_db_pool(ServiceName.ORDERS, min(max_conns, in_use_now + 1), max_conns)
+        async with pool.connection() as conn:
             async with conn.cursor() as cur:
-                await cur.execute(
+                async with db_span(
+                    ServiceName.ORDERS,
+                    "user_payment_summary",
+                    "SELECT COUNT(*), COALESCE(SUM(amount_cents), 0) "
+                    "FROM payments WHERE user_id = ?",
+                ):
+                    await cur.execute(
+                        "SELECT COUNT(*), COALESCE(SUM(amount_cents), 0) "
+                        "FROM payments WHERE user_id = %s",
+                        (payload.user_id,),
+                    )
+                    await cur.fetchone()
+                async with db_span(
+                    ServiceName.ORDERS,
+                    "insert_order",
                     "INSERT INTO orders (order_id, user_id, status, total_items) "
-                    "VALUES (%s, %s, %s, %s)",
-                    (order_id, payload.user_id, "confirmed", total_items),
-                )
+                    "VALUES (?, ?, ?, ?)",
+                ):
+                    await cur.execute(
+                        "INSERT INTO orders (order_id, user_id, status, total_items) "
+                        "VALUES (%s, %s, %s, %s)",
+                        (order_id, payload.user_id, "confirmed", total_items),
+                    )
             await conn.commit()
     except psycopg_pool.PoolTimeout as exc:
+        record_db_pool(ServiceName.ORDERS, settings.db_pool_size, settings.db_pool_size)
         log.error(
             "timeout waiting for database connection",
             route="/orders",
@@ -142,5 +168,10 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
             trace_id=trace_id,
         )
         raise HTTPException(status_code=503, detail="db_pool_timeout") from exc
+    finally:
+        stats = pool.get_stats()
+        max_conns = stats.get("pool_max", settings.db_pool_size)
+        in_use_after = max(0, stats.get("pool_size", 0) - stats.get("pool_available", 0))
+        record_db_pool(ServiceName.ORDERS, in_use_after, max_conns)
 
     return CheckoutResponse(order_id=order_id, status="confirmed")
