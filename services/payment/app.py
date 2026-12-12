@@ -84,7 +84,7 @@ async def charge(payload: ChargeRequest, request: Request) -> ChargeResponse:
                 "SELECT payment_id, status FROM payments WHERE order_id = ?",
             ):
                 await cur.execute(
-                    "SELECT payment_id, status FROM payments WHERE order_id = %s",
+                    "SELECT payment_id, status FROM payments WHERE LOWER(order_id) = LOWER(%s) ORDER BY created_at DESC LIMIT 1",
                     (payload.order_id,),
                 )
                 row = await cur.fetchone()
