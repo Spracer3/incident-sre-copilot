@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from common.config import get_settings
 from common.contracts import CheckoutItem, ServiceName
 from common.service_base import create_service_app
+from common.telemetry import db_span, record_db_pool
 
 settings = get_settings()
 
@@ -37,6 +38,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     await pool.open()
     app.state.db_pool = pool
+    record_db_pool(ServiceName.INVENTORY, 0, 10)
     try:
         yield
     finally:
@@ -56,12 +58,17 @@ async def reserve(payload: ReserveRequest, request: Request) -> ReserveResponse:
         async with conn.transaction():
             async with conn.cursor() as cur:
                 for item in payload.items:
-                    await cur.execute(
-                        "UPDATE inventory SET stock = stock - %s, updated_at = NOW() "
-                        "WHERE sku = %s AND stock >= %s RETURNING stock",
-                        (item.qty, item.sku, item.qty),
-                    )
-                    updated = await cur.fetchone()
+                    async with db_span(
+                        ServiceName.INVENTORY,
+                        "reserve_sku",
+                        "UPDATE inventory SET stock = stock - ? WHERE sku = ? AND stock >= ?",
+                    ):
+                        await cur.execute(
+                            "UPDATE inventory SET stock = stock - %s, updated_at = NOW() "
+                            "WHERE sku = %s AND stock >= %s RETURNING stock",
+                            (item.qty, item.sku, item.qty),
+                        )
+                        updated = await cur.fetchone()
                     if updated is None:
                         await cur.execute(
                             "SELECT stock FROM inventory WHERE sku = %s", (item.sku,)
