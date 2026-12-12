@@ -49,6 +49,16 @@ class Settings(BaseSettings):
     langfuse_public_key: str = ""
     langfuse_secret_key: str = Field(default="", repr=False)
 
+    # Observability backends & MCP server
+    prometheus_url: str = "http://localhost:9090"
+    loki_url: str = "http://localhost:3100"
+    jaeger_url: str = "http://localhost:16686"
+    deploys_log_path: Path = Path("deploys.jsonl")
+    memory_dir: Path = Path("memory")
+    repo_root: Path = Path(".")
+    mcp_host: str = "127.0.0.1"
+    mcp_port: int = Field(default=8100, ge=1, le=65535)
+
     @property
     def fallback_models(self) -> list[str]:
         """Parse comma-separated fallback model IDs into a clean list."""

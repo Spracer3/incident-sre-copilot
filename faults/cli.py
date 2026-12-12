@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -19,7 +18,8 @@ _CHAOS_STATE_PATH = _REPO_ROOT / "chaos" / "state.json"
 _RUNNER_STATE_PATH = _REPO_ROOT / "chaos" / ".runner_state.json"
 _GROUND_TRUTH_DIR = _REPO_ROOT / "evals" / "ground_truth"
 _PAYMENT_APP_PATH = _REPO_ROOT / "services" / "payment" / "app.py"
-_DEPLOY_SCRIPT = _REPO_ROOT / "scripts" / "deploy.sh"
+_PAYMENT_APP_REL = "services/payment/app.py"
+_DEPLOYS_LOG_PATH = _REPO_ROOT / "deploys.jsonl"
 
 _FAST_QUERY = '"SELECT payment_id, status FROM payments WHERE order_id = %s"'
 _SLOW_QUERY = (
@@ -30,16 +30,6 @@ _SLOW_QUERY = (
 
 def _utc_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-
-
-def _find_bash() -> str:
-    bash = shutil.which("bash")
-    if bash:
-        return bash
-    git_bash = Path(r"C:\Program Files\Git\bin\bash.exe")
-    if git_bash.exists():
-        return str(git_bash)
-    raise RuntimeError("bash not found on PATH; install Git Bash to run scripts/deploy.sh")
 
 
 def _run(cmd: list[str], *, env: dict[str, str] | None = None) -> str:
@@ -86,10 +76,37 @@ def _set_bad_commit_ground_truth_sha(sha: str | None) -> None:
 
 
 def _deploy(service: str, config_changes: list[dict[str, str]], extra_env: dict[str, str]) -> None:
+    """Rebuild/recreate service via docker compose and append a DeployEvent to deploys.jsonl."""
     env = os.environ.copy()
     env.update(extra_env)
-    bash = _find_bash()
-    _run([bash, str(_DEPLOY_SCRIPT), service, json.dumps(config_changes)], env=env)
+    _run(
+        [
+            "docker",
+            "compose",
+            "--profile",
+            "app",
+            "up",
+            "-d",
+            "--build",
+            "--no-deps",
+            "--force-recreate",
+            service,
+        ],
+        env=env,
+    )
+    try:
+        sha = _run(["git", "rev-parse", "--short", "HEAD"])
+    except subprocess.CalledProcessError:
+        sha = "local"
+    event = {
+        "ts": _utc_iso(),
+        "service": service,
+        "sha": sha,
+        "config_changes": config_changes,
+    }
+    with _DEPLOYS_LOG_PATH.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(event, separators=(",", ":")) + "\n")
+    print("Recorded deploy:", event)
 
 
 def _inject_bad_commit() -> None:
@@ -114,8 +131,8 @@ def _inject_bad_commit() -> None:
         raise RuntimeError(f"Expected query not found in {_PAYMENT_APP_PATH}")
 
     _PAYMENT_APP_PATH.write_text(src.replace(_FAST_QUERY, _SLOW_QUERY, 1), encoding="utf-8")
-    _run(["git", "add", str(_PAYMENT_APP_PATH)])
-    _run(["git", "commit", "-m", "payment: simplify order lookup query"])
+    _run(["git", "add", "--", _PAYMENT_APP_REL])
+    _run(["git", "commit", "-m", "payment: simplify order lookup query", "--", _PAYMENT_APP_REL])
     bad_sha = _run(["git", "rev-parse", "--short", "HEAD"])
 
     _set_bad_commit_ground_truth_sha(bad_sha)
@@ -173,17 +190,47 @@ def reset(*, quiet: bool = False) -> None:
 
     bad_commit = runner.get("bad_commit")
     if isinstance(bad_commit, dict):
-        head = _run(["git", "rev-parse", "HEAD"])
-        if head == bad_commit.get("bad_sha"):
-            _run(["git", "reset", "--hard", str(bad_commit["pre_sha"])])
+        pre_sha = str(bad_commit.get("pre_sha") or "")
+        if pre_sha:
+            _run(
+                [
+                    "git",
+                    "restore",
+                    f"--source={pre_sha}",
+                    "--staged",
+                    "--worktree",
+                    "--",
+                    _PAYMENT_APP_REL,
+                ]
+            )
+            if _run(["git", "status", "--porcelain", "--", _PAYMENT_APP_REL]):
+                _run(
+                    [
+                        "git",
+                        "commit",
+                        "-m",
+                        "payment: restore indexed order lookup query",
+                        "--",
+                        _PAYMENT_APP_REL,
+                    ]
+                )
         else:
             src = _PAYMENT_APP_PATH.read_text(encoding="utf-8")
             if _SLOW_QUERY in src:
                 _PAYMENT_APP_PATH.write_text(
                     src.replace(_SLOW_QUERY, _FAST_QUERY, 1), encoding="utf-8"
                 )
-                _run(["git", "add", str(_PAYMENT_APP_PATH)])
-                _run(["git", "commit", "-m", "payment: restore indexed order lookup query"])
+                _run(["git", "add", "--", _PAYMENT_APP_REL])
+                _run(
+                    [
+                        "git",
+                        "commit",
+                        "-m",
+                        "payment: restore indexed order lookup query",
+                        "--",
+                        _PAYMENT_APP_REL,
+                    ]
+                )
         _set_bad_commit_ground_truth_sha(None)
         _run(
             [

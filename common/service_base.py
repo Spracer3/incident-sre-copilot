@@ -42,6 +42,14 @@ def create_service_app(
     app = FastAPI(title=f"store-{service.value}", lifespan=lifespan)
     telemetry = init_telemetry(service=service, boot_id=boot_id, app=app)
 
+    # Register runtime hooks before request logging so logging and OTel wrap hook behavior.
+    try:
+        from chaos.middleware import attach_chaos_middleware
+
+        attach_chaos_middleware(app, service)
+    except ImportError:
+        pass
+
     @app.middleware("http")
     async def _request_logging_middleware(request: Request, call_next: Any) -> Any:
         otel_trace_id, otel_span_id = current_trace_ids()
