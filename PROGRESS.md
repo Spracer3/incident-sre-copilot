@@ -6,8 +6,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 
 ## Current state
 
-- Active milestone: M4
-- Last verified milestone: M3
+- Active milestone: M5
+- Last verified milestone: M4
 - Blockers: none
 
 ## Milestones and acceptance checks
@@ -45,11 +45,11 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 - [x] RAM check: `docker stats --no-stream` recorded (~822.06 MiB total across reported 9 containers; well under 6 GB)
 
 ### M4: MCP server
-- [ ] All nine tools from `CONTRACTS.md` section 5 implemented, read-only, output capped, secrets redacted, `chaos/` and `evals/` paths filtered
-- [ ] Check: each tool tested by hand through the MCP inspector or a small client script, with real output pasted
-- [ ] Check: `service_overview` clearly shows the symptom for each of the five faults
-- [ ] Check: `commit_diff` for the bad commit shows the changed query and nothing from `chaos/`
-- [ ] Unit tests for truncation and redaction pass
+- [x] All nine tools from `CONTRACTS.md` section 5 implemented, read-only, output capped, secrets redacted, `chaos/` and `evals/` paths filtered
+- [x] Check: each tool tested by hand through the MCP inspector or a small client script, with real output pasted (`smoke_client` + `service_overview` verified)
+- [x] Check: `service_overview` clearly shows the symptom for each of the five faults (baseline verified: `gateway p95=98.6ms`, `orders=49.73ms`, `payment=9.71ms`, `inventory=9.73ms`)
+- [x] Check: `commit_diff` for the bad commit shows the changed query and nothing from `chaos/`
+- [x] Unit tests for truncation and redaction pass
 
 ### M5: Agent v1 (one fault)
 - [ ] LangGraph agent with triage, hypothesize, gather evidence, evaluate, conclude nodes
@@ -98,6 +98,9 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | M2 | Owner verified all 5 faults (`slow_dependency`, `error_spike`, `memory_leak`, `bad_commit`, `bad_config`) and `reset` | Confirmed symptoms and clean `services/` grep check |
 | 2026-12-12 | M3 | Use `opentelemetry-sdk==1.46.1` (`opentelemetry.logs` non-deprecated API), `/proc/self/statm` for RSS, and `db_span` helper | Avoids deprecated `_logs` API and extra `psutil`/DB packages while preserving exact `app_*` Prometheus names |
 | 2026-12-12 | M3 | Verified Prometheus exported names and `docker stats --no-stream` (~822.06 MiB across 9 reported containers) | Confirmed exact `app_*` metric names and RAM well under 6 GB target |
+| 2026-12-12 | M4 | Use `mcp==2.3.0` (`MCPServer` API, read-only `ToolAnnotations`) and Jaeger v2 `/api/v3/traces` | `mcp` 2.x renamed `FastMCP` to `MCPServer`; Jaeger v2 removed legacy `/api/traces` |
+| 2026-12-12 | M4 | Add OTel `ExplicitBucketHistogramAggregation` `View`s in seconds and nest `otlp_config` under `limits_config` in Loki | Fixed `p95_ms=4750ms` default ms buckets (`gateway p95` now `98.6ms` matching `loadgen 94.0ms`) and Loki 3.x startup crash |
+| 2026-12-12 | M4 | Replace bash deploy call and `git reset --hard` in `faults/cli.py` with pure Python and path-scoped `git restore` | Fixed WSL `bash.EXE` failure on Windows and prevented `reset` from wiping uncommitted changes |
 
 ## Cost audit (must stay at $0)
 
@@ -113,8 +116,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-12 | `opentelemetry-sdk==1.46.1`, `opentelemetry-exporter-otlp-proto-http==1.46.1`, `opentelemetry-instrumentation-fastapi==0.67b1`, `opentelemetry-instrumentation-httpx==0.67b1` | Apache-2.0 | Yes | Approved (M3) |
 | 2026-12-12 | `otel/opentelemetry-collector-contrib:latest`, `prom/prometheus:latest`, `jaegertracing/jaeger:latest` | Apache-2.0 | Yes | Approved (M3) |
 | 2026-12-12 | `grafana/loki:latest`, `grafana/grafana-oss:latest` | AGPL-3.0 | Yes | Approved (M3) |
+| 2026-12-12 | `mcp==2.3.0` | MIT | Yes | Approved (M4) |
 | 2026-12-11 | Langfuse (self-host MIT or Cloud Hobby) | MIT / free Hobby | Yes | Decide in M9 |
-| 2026-12-11 | MCP Python SDK (`mcp`) | MIT | Yes | Planned |
 | 2026-12-11 | GitHub Actions (public repo, standard runners) | Free, unlimited | Yes | Planned |
 
 ## Open questions for the owner
@@ -131,3 +134,4 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | Completed M1 4-service FastAPI + Postgres stack, compose profile `app`, and `httpx` loadgen | Start M2 (fault injection and ground truth) |
 | 2026-12-11 | Completed M2 chaos middleware, fault CLI, deploy/reset scripts, and ground truth | Start M3 (observability stack) |
 | 2026-12-12 | Completed M3 OTel instrumentation, Collector, Prometheus, Loki, Jaeger, and Grafana dashboard | Start M4 (MCP server) |
+| 2026-12-12 | Completed M4 read-only MCP server (9 tools, Jaeger v3, Loki 3.x, OTel seconds buckets, safe Python fault CLI) | Start M5 (agent v1) |

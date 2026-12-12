@@ -22,12 +22,27 @@ from opentelemetry.sdk.logs import LoggerProvider
 from opentelemetry.sdk.logs.export import BatchLogRecordProcessor
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
+from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.trace import Status, StatusCode
 
 from common.contracts import ServiceName
+
+_SECONDS_BUCKETS: tuple[float, ...] = (
+    0.005,
+    0.01,
+    0.025,
+    0.05,
+    0.1,
+    0.25,
+    0.5,
+    1.0,
+    2.5,
+    5.0,
+    10.0,
+)
 
 _SEVERITY_MAP: dict[str, SeverityNumber] = {
     "INFO": SeverityNumber.INFO,
@@ -76,7 +91,18 @@ class TelemetryRegistry:
                 OTLPMetricExporter(endpoint=f"{endpoint}/v1/metrics"),
                 export_interval_millis=5000,
             )
-            self._meter_provider = MeterProvider(resource=resource, metric_readers=[reader])
+            views = [
+                View(
+                    instrument_name=name,
+                    aggregation=ExplicitBucketHistogramAggregation(boundaries=_SECONDS_BUCKETS),
+                )
+                for name in ("app_request_duration_seconds", "app_db_query_duration_seconds")
+            ]
+            self._meter_provider = MeterProvider(
+                resource=resource,
+                metric_readers=[reader],
+                views=views,
+            )
             metrics.set_meter_provider(self._meter_provider)
 
             self._logger_provider = LoggerProvider(resource=resource)
