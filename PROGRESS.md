@@ -6,8 +6,8 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 
 ## Current state
 
-- Active milestone: M5
-- Last verified milestone: M4
+- Active milestone: M6
+- Last verified milestone: M5
 - Blockers: none
 
 ## Milestones and acceptance checks
@@ -52,11 +52,11 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 - [x] Unit tests for truncation and redaction pass
 
 ### M5: Agent v1 (one fault)
-- [ ] LangGraph agent with triage, hypothesize, gather evidence, evaluate, conclude nodes
-- [ ] Budgets enforced (12 tool calls, 120 s); thinking levels set per call site
-- [ ] Prompt-injection guard in the system prompt; tool outputs delimited as data
-- [ ] Check: on `error_spike`, 3 consecutive runs return valid `InvestigationResult` JSON (schema-validated) with evidence referencing real tool calls
-- [ ] Run records saved per `CONTRACTS.md` section 9
+- [x] LangGraph agent with triage, hypothesize, gather evidence, evaluate, conclude nodes
+- [x] Budgets enforced (12 tool calls, 120 s); thinking levels set per call site
+- [x] Prompt-injection guard in the system prompt; tool outputs delimited as data
+- [x] Check: on `error_spike`, 3 consecutive runs return valid `InvestigationResult` JSON (schema-validated) with evidence referencing real tool calls (owner verified)
+- [x] Run records saved per `CONTRACTS.md` section 9
 
 ### M6: Agent v2 (all faults, memory)
 - [ ] Synthetic past incidents (8 to 10) and runbooks indexed; `search_past_incidents` works
@@ -101,6 +101,7 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-12 | M4 | Use `mcp==2.3.0` (`MCPServer` API, read-only `ToolAnnotations`) and Jaeger v2 `/api/v3/traces` | `mcp` 2.x renamed `FastMCP` to `MCPServer`; Jaeger v2 removed legacy `/api/traces` |
 | 2026-12-12 | M4 | Add OTel `ExplicitBucketHistogramAggregation` `View`s in seconds and nest `otlp_config` under `limits_config` in Loki | Fixed `p95_ms=4750ms` default ms buckets (`gateway p95` now `98.6ms` matching `loadgen 94.0ms`) and Loki 3.x startup crash |
 | 2026-12-12 | M4 | Replace bash deploy call and `git reset --hard` in `faults/cli.py` with pure Python and path-scoped `git restore` | Fixed WSL `bash.EXE` failure on Windows and prevented `reset` from wiping uncommitted changes |
+| 2026-12-13 | M5 | Use `langgraph==1.3.3` with `agent/llm/client.py` directly (no `langchain-*` LLM wrappers) and flat `ToolCallArgs` schema | Keeps all LLM calls inside the single gateway module and avoids empty-OBJECT schema errors on Gemini |
 
 ## Cost audit (must stay at $0)
 
@@ -117,6 +118,7 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-12 | `otel/opentelemetry-collector-contrib:latest`, `prom/prometheus:latest`, `jaegertracing/jaeger:latest` | Apache-2.0 | Yes | Approved (M3) |
 | 2026-12-12 | `grafana/loki:latest`, `grafana/grafana-oss:latest` | AGPL-3.0 | Yes | Approved (M3) |
 | 2026-12-12 | `mcp==2.3.0` | MIT | Yes | Approved (M4) |
+| 2026-12-13 | `langgraph==1.3.3` | MIT | Yes | Approved (M5) |
 | 2026-12-11 | Langfuse (self-host MIT or Cloud Hobby) | MIT / free Hobby | Yes | Decide in M9 |
 | 2026-12-11 | GitHub Actions (public repo, standard runners) | Free, unlimited | Yes | Planned |
 
@@ -135,3 +137,4 @@ Status key: `[ ]` not done, `[x]` done and verified with real output.
 | 2026-12-11 | Completed M2 chaos middleware, fault CLI, deploy/reset scripts, and ground truth | Start M3 (observability stack) |
 | 2026-12-12 | Completed M3 OTel instrumentation, Collector, Prometheus, Loki, Jaeger, and Grafana dashboard | Start M4 (MCP server) |
 | 2026-12-12 | Completed M4 read-only MCP server (9 tools, Jaeger v3, Loki 3.x, OTel seconds buckets, safe Python fault CLI) | Start M5 (agent v1) |
+| 2026-12-13 | Completed M5 LangGraph agent v1 (`error_spike`), budgets, injection guards, and unit tests | Start M6 (agent v2, all faults, memory) |
