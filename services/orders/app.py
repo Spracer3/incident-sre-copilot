@@ -69,11 +69,16 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
             headers=headers,
         )
     except httpx.TimeoutException as exc:
-        log.error("inventory request failed", route="/orders", status=504, trace_id=trace_id)
+        log.error(
+            f"inventory request failed for user {payload.user_id}",
+            route="/orders",
+            status=504,
+            trace_id=trace_id,
+        )
         raise HTTPException(status_code=504, detail="inventory_timeout") from exc
     except httpx.HTTPError as exc:
         log.error(
-            "inventory request failed",
+            f"inventory request failed for user {payload.user_id}",
             route="/orders",
             status=502,
             trace_id=trace_id,
@@ -84,7 +89,7 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
     if inv_resp.status_code >= 400:
         status = inv_resp.status_code if inv_resp.status_code in (404, 409) else 502
         log.error(
-            "inventory request failed",
+            f"inventory request failed for user {payload.user_id}",
             route="/orders",
             status=status,
             trace_id=trace_id,
@@ -104,11 +109,16 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
             headers=headers,
         )
     except httpx.TimeoutException as exc:
-        log.error("payment request failed", route="/orders", status=504, trace_id=trace_id)
+        log.error(
+            f"payment request failed for user {payload.user_id}",
+            route="/orders",
+            status=504,
+            trace_id=trace_id,
+        )
         raise HTTPException(status_code=504, detail="payment_timeout") from exc
     except httpx.HTTPError as exc:
         log.error(
-            "payment request failed",
+            f"payment request failed for user {payload.user_id}",
             route="/orders",
             status=502,
             trace_id=trace_id,
@@ -118,7 +128,7 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
 
     if pay_resp.status_code >= 400:
         log.error(
-            "payment request failed",
+            f"payment request failed for user {payload.user_id}",
             route="/orders",
             status=502,
             trace_id=trace_id,
@@ -162,7 +172,7 @@ async def create_order(payload: CheckoutRequest, request: Request) -> CheckoutRe
     except psycopg_pool.PoolTimeout as exc:
         record_db_pool(ServiceName.ORDERS, settings.db_pool_size, settings.db_pool_size)
         log.error(
-            "timeout waiting for database connection",
+            f"timeout waiting for database connection for user {payload.user_id}",
             route="/orders",
             status=503,
             trace_id=trace_id,

@@ -6,7 +6,6 @@ import json
 import re
 import subprocess
 from pathlib import Path
-from typing import Any
 
 from common.config import Settings
 from common.contracts import (
@@ -22,6 +21,7 @@ from common.contracts import (
     ServiceName,
 )
 from mcp_server.guardrails import is_allowed_code_path, is_hidden_path, parse_iso_utc, parse_since
+from memory.index import parse_incident_markdown, query_incidents
 
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{4,40}$")
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
@@ -171,6 +171,17 @@ def fetch_past_incidents(
 ) -> tuple[SearchPastIncidentsData, str]:
     if k < 1 or k > 3:
         raise ValueError("k must be between 1 and 3")
+    if not text.strip():
+        raise ValueError("text must contain searchable terms")
+
+    if settings.chroma_dir.exists():
+        matches = query_incidents(text, k, chroma_dir=settings.chroma_dir)
+        if matches:
+            return (
+                SearchPastIncidentsData(matches=matches),
+                f"Found {len(matches)} matching past incident(s)",
+            )
+
     query_tokens = set(_TOKEN_RE.findall(text.lower()))
     if not query_tokens:
         raise ValueError("text must contain searchable terms")
@@ -181,7 +192,7 @@ def fetch_past_incidents(
 
     scored: list[PastIncidentMatch] = []
     for md_path in sorted(mem_dir.glob("*.md")):
-        if is_hidden_path(str(md_path)):
+        if is_hidden_path(str(md_path)) or md_path.name.lower() == "readme.md":
             continue
         content = md_path.read_text(encoding="utf-8")
         doc_tokens = set(_TOKEN_RE.findall(content.lower()))
@@ -191,7 +202,7 @@ def fetch_past_incidents(
         if overlap == 0:
             continue
         sim = round(overlap / len(query_tokens | doc_tokens), 3)
-        fields = _parse_incident_markdown(md_path.stem, content)
+        fields = parse_incident_markdown(md_path.stem, content)
         scored.append(
             PastIncidentMatch(
                 id=fields["id"],
@@ -205,23 +216,3 @@ def fetch_past_incidents(
     scored.sort(key=lambda m: m.similarity, reverse=True)
     top = scored[:k]
     return SearchPastIncidentsData(matches=top), f"Found {len(top)} matching past incident(s)"
-
-
-def _parse_incident_markdown(stem: str, content: str) -> dict[str, Any]:
-    title = stem
-    root_cause = ""
-    fix = ""
-    for line in content.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("# ") and title == stem:
-            title = stripped[2:].strip()
-        elif stripped.lower().startswith("root cause:"):
-            root_cause = stripped.split(":", 1)[1].strip()
-        elif stripped.lower().startswith("fix:"):
-            fix = stripped.split(":", 1)[1].strip()
-    return {
-        "id": stem,
-        "title": title,
-        "root_cause": root_cause or content[:160].replace("\n", " "),
-        "fix": fix or "See runbook",
-    }

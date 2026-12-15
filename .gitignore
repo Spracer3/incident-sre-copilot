@@ -5,6 +5,7 @@
 
 # LLM cache & eval outputs
 .cache/
+.cache/chroma/
 evals/results/
 
 # Python / tooling

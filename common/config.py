@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     llm_rpm: int = Field(default=5, ge=1)
     llm_rpd: int = Field(default=500, ge=1)
     llm_cache_dir: Path = Path(".cache/llm")
+    llm_cache_enabled: bool = True
 
     # Agent budgets
     agent_max_tool_calls: int = Field(default=12, ge=1)
@@ -55,6 +56,7 @@ class Settings(BaseSettings):
     jaeger_url: str = "http://localhost:16686"
     deploys_log_path: Path = Path("deploys.jsonl")
     memory_dir: Path = Path("memory")
+    chroma_dir: Path = Path(".cache/chroma")
     repo_root: Path = Path(".")
     mcp_host: str = "127.0.0.1"
     mcp_port: int = Field(default=8100, ge=1, le=65535)

@@ -205,10 +205,9 @@ def test_agent_v1_happy_path_thinking_levels_and_delimiters(tmp_path: Path) -> N
     assert [tc.id for tc in record.tool_calls] == ["tc-1", "tc-2"]
     assert all(e.tool_call_id in {"tc-1", "tc-2"} for e in record.result.evidence)
 
-    # Verify thinking levels per call site (AGENTS.md section 4)
+    # Verify thinking levels per call site (AGENTS.md section 4; triage is deterministic)
     levels = {c["call_site"]: c["thinking_level"] for c in llm.calls}
     assert levels == {
-        "triage": ThinkingLevel.LOW,
         "hypothesize": ThinkingLevel.MEDIUM,
         "evaluate": ThinkingLevel.LOW,
         "conclude": ThinkingLevel.HIGH,

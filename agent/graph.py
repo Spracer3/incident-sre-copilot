@@ -20,14 +20,12 @@ from agent.prompts.system import (
     build_conclude_prompt,
     build_evaluate_prompt,
     build_hypothesize_prompt,
-    build_triage_prompt,
     format_tool_output,
 )
 from agent.schemas import (
     AgentState,
     EvaluateDecision,
     HypothesizePlan,
-    TriagePlan,
 )
 from common.config import Settings, get_settings
 from common.contracts import (
@@ -51,6 +49,40 @@ _MAX_LOOPS = 4
 
 def _utc_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _format_triage_summary(alert: dict[str, Any], overview_payload: dict[str, Any]) -> str:
+    """Build a deterministic triage summary from alert and service_overview output."""
+    symptom = str(alert.get("symptom", "")).strip()
+    data = overview_payload.get("data") if isinstance(overview_payload, dict) else None
+    services = data.get("services") if isinstance(data, dict) else None
+    if not isinstance(services, list) or not services:
+        return (
+            f"Symptom: {symptom} | "
+            "service_overview returned no service metrics (window may be empty)."
+        )
+
+    parts: list[str] = []
+    anomalies: list[str] = []
+    for svc in services:
+        if not isinstance(svc, dict):
+            continue
+        name = str(svc.get("service", "unknown"))
+        rps = float(svc.get("rps", 0.0) or 0.0)
+        err = float(svc.get("error_rate", 0.0) or 0.0)
+        p95 = float(svc.get("p95_ms", 0.0) or 0.0)
+        mem = float(svc.get("memory_mb", 0.0) or 0.0)
+        trend = str(svc.get("memory_trend", "flat"))
+        restarts = int(svc.get("restarts", 0) or 0)
+        parts.append(
+            f"{name}(rps={rps:.2f}, err={err:.1%}, p95={p95:.0f}ms, "
+            f"mem={mem:.0f}MB/{trend}, restarts={restarts})"
+        )
+        if err >= 0.02 or p95 >= 400.0 or restarts > 0 or trend == "up":
+            anomalies.append(name)
+
+    anom_str = ", ".join(anomalies) if anomalies else "none"
+    return f"Symptom: {symptom} | Anomalies: {anom_str} | Services: {'; '.join(parts)}"
 
 
 class InvestigatorAgent:
@@ -87,7 +119,7 @@ class InvestigatorAgent:
         state: AgentState,
         tool_name: str,
         args: dict[str, Any],
-    ) -> tuple[ToolCallRecord, str]:
+    ) -> tuple[ToolCallRecord, str, dict[str, Any]]:
         idx = len(state["tool_calls"]) + 1
         tc_id = f"tc-{idx}"
         payload, latency_ms, response_chars = await self._mcp.call_tool(tool_name, args)
@@ -99,7 +131,7 @@ class InvestigatorAgent:
             response_chars=response_chars,
         )
         block = format_tool_output(tc_id, tool_name, payload)
-        return record, block
+        return record, block, payload
 
     async def _call_llm_schema(
         self,
@@ -131,9 +163,10 @@ class InvestigatorAgent:
         total_tokens = state["total_tokens"]
 
         exhausted, reason = self._budget_status(state)
+        overview_payload: dict[str, Any] = {}
         if not exhausted:
             tr = state["alert"].get("time_range") or {"last": "15m"}
-            rec, block = await self._call_tool_recorded(
+            rec, block, overview_payload = await self._call_tool_recorded(
                 {**state, "tool_calls": tool_calls},  # type: ignore[arg-type]
                 "service_overview",
                 {"time_range": tr},
@@ -144,18 +177,11 @@ class InvestigatorAgent:
         exhausted, reason = self._budget_status(
             {**state, "tool_calls": tool_calls, "total_tokens": total_tokens}  # type: ignore[arg-type]
         )
-        triage_summary = str(state["alert"].get("symptom", ""))
-        if not exhausted and evidence_blocks:
-            plan, rec_dict, tok = await self._call_llm_schema(
-                state,
-                prompt=build_triage_prompt(state["alert"], evidence_blocks[-1]),
-                call_site="triage",
-                thinking_level=ThinkingLevel.LOW,
-                schema=TriagePlan,
-            )
-            triage_summary = plan.summary
-            llm_calls.append(rec_dict)
-            total_tokens += tok
+        triage_summary = (
+            _format_triage_summary(state["alert"], overview_payload)
+            if evidence_blocks
+            else str(state["alert"].get("symptom", ""))
+        )
 
         return {
             "triage_summary": triage_summary,
@@ -211,7 +237,7 @@ class InvestigatorAgent:
             exhausted, reason = self._budget_status(tmp_state)
             if exhausted:
                 break
-            rec, block = await self._call_tool_recorded(
+            rec, block, _ = await self._call_tool_recorded(
                 tmp_state,
                 str(call["tool"]),
                 dict(call.get("args") or {}),
@@ -312,6 +338,38 @@ class InvestigatorAgent:
                 llm_calls.append(rec_dict)
                 total_tokens += tok
                 result_model = parsed
+
+                invalid_cited = [
+                    e.tool_call_id
+                    for e in result_model.evidence
+                    if e.tool_call_id not in valid_id_set
+                ]
+                elapsed_now = self._clock() - state["started_monotonic"]
+                if (
+                    invalid_cited
+                    and elapsed_now < self._settings.agent_max_seconds
+                    and total_tokens < self._settings.agent_max_tokens
+                ):
+                    parsed_retry, retry_rec, retry_tok = await self._call_llm_schema(
+                        state,
+                        prompt=build_conclude_prompt(
+                            state["alert"],
+                            state["hypotheses"],
+                            state["evidence_blocks"],
+                            valid_ids,
+                            budget_exhausted=budget_exhausted,
+                            retry_note=(
+                                f"You cited invalid tool_call_id(s) {invalid_cited}. "
+                                f"Cite ONLY from valid IDs {valid_ids}."
+                            ),
+                        ),
+                        call_site="conclude",
+                        thinking_level=ThinkingLevel.HIGH,
+                        schema=InvestigationResult,
+                    )
+                    llm_calls.append(retry_rec)
+                    total_tokens += retry_tok
+                    result_model = parsed_retry
             except (LLMClientError, ValidationError):
                 result_model = None
 
@@ -443,14 +501,15 @@ class InvestigatorAgent:
 
         status = RunStatus.OK
         final_state = initial_state
+        error_msg: str | None = None
         try:
             async with self._mcp.session():
                 final_state = await self._graph.ainvoke(initial_state)
             if final_state.get("budget_exhausted"):
                 status = RunStatus.BUDGET_EXHAUSTED
-        except Exception:
+        except Exception as exc:
             status = RunStatus.ERROR
-            raise
+            error_msg = f"{type(exc).__name__}: {exc}"
         finally:
             ended_at = _utc_iso()
 
@@ -472,6 +531,7 @@ class InvestigatorAgent:
             started_at=started_at,
             ended_at=ended_at,
             status=status,
+            error=error_msg,
             tool_calls=final_state.get("tool_calls", []),
             llm_calls=llm_records,
             result=result_obj,

@@ -391,6 +391,7 @@ class RunRecord(BaseModel):
     started_at: str
     ended_at: str
     status: RunStatus
+    error: str | None = None
     tool_calls: list[ToolCallRecord] = Field(default_factory=list)
     llm_calls: list[LLMCallRecord] = Field(default_factory=list)
     result: InvestigationResult | None = None

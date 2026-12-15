@@ -151,3 +151,89 @@ def test_rpd_quota_enforced(tmp_path: Path) -> None:
         client.generate("second", use_cache=False)
     with pytest.raises(LLMClientError):
         client.generate("third", use_cache=False)
+
+
+def test_429_per_day_quota_fails_over_immediately_and_persists(tmp_path: Path) -> None:
+    per_day_429 = genai_errors.APIError(
+        429,
+        {
+            "error": {
+                "message": "Quota exceeded for quota metric 'GenerateContentRequestsPerDay'",
+                "status": "RESOURCE_EXHAUSTED",
+                "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProject"}]}],
+            }
+        },
+    )
+    sleeps: list[float] = []
+    fake_sdk = _FakeGenAIClient([per_day_429, _ok_response("from fallback")])
+    client = LLMClient(
+        _settings(tmp_path, llm_rpm=60000, llm_fallback_models="gemini-3.8-flash"),
+        genai_client=fake_sdk,
+        sleep_fn=sleeps.append,
+        max_retries=3,
+    )
+
+    resp = client.generate("quota test", use_cache=False)
+    assert resp.text == "from fallback"
+    assert resp.record.model == "gemini-3.8-flash"
+    assert all(s < 0.5 for s in sleeps)
+    assert [c["model"] for c in fake_sdk.models.calls] == [
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+    ]
+
+    # A new client instance sharing llm_cache_dir skips the exhausted primary model immediately.
+    fake_sdk_2 = _FakeGenAIClient([_ok_response("still fallback")])
+    client_2 = LLMClient(
+        _settings(tmp_path, llm_rpm=600, llm_fallback_models="gemini-3.8-flash"),
+        genai_client=fake_sdk_2,
+        sleep_fn=sleeps.append,
+    )
+    resp_2 = client_2.generate("quota test 2", use_cache=False)
+    assert resp_2.record.model == "gemini-3.8-flash"
+    assert [c["model"] for c in fake_sdk_2.models.calls] == ["gemini-3.8-flash"]
+
+
+def test_429_per_day_quota_no_fallback_raises_clear_error(tmp_path: Path) -> None:
+    per_day_429 = genai_errors.APIError(
+        429,
+        {
+            "error": {
+                "message": "requests per day limit exceeded",
+                "status": "RESOURCE_EXHAUSTED",
+            }
+        },
+    )
+    sleeps: list[float] = []
+    fake_sdk = _FakeGenAIClient([per_day_429])
+    client = LLMClient(
+        _settings(tmp_path, llm_rpm=600, llm_fallback_models=""),
+        genai_client=fake_sdk,
+        sleep_fn=sleeps.append,
+        max_retries=3,
+    )
+
+    with pytest.raises(LLMClientError, match="daily quota exhausted for gemini-4-hydrogen"):
+        client.generate("no fallback", use_cache=False)
+    assert sleeps == []
+    assert len(fake_sdk.models.calls) == 1
+
+
+def test_rpd_persisted_across_client_instances(tmp_path: Path) -> None:
+    fake_sdk_1 = _FakeGenAIClient([_ok_response("one")])
+    client_1 = LLMClient(
+        _settings(tmp_path, llm_rpd=1, llm_rpm=600),
+        genai_client=fake_sdk_1,
+        sleep_fn=lambda _: None,
+    )
+    assert client_1.generate("first", use_cache=False).text == "one"
+
+    fake_sdk_2 = _FakeGenAIClient([_ok_response("two")])
+    client_2 = LLMClient(
+        _settings(tmp_path, llm_rpd=1, llm_rpm=600),
+        genai_client=fake_sdk_2,
+        sleep_fn=lambda _: None,
+    )
+    with pytest.raises(LLMQuotaExhaustedError):
+        client_2.generate("second", use_cache=False)
+    assert fake_sdk_2.models.calls == []

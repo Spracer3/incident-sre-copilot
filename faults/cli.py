@@ -75,25 +75,54 @@ def _set_bad_commit_ground_truth_sha(sha: str | None) -> None:
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
-def _deploy(service: str, config_changes: list[dict[str, str]], extra_env: dict[str, str]) -> None:
+def _snapshot_deploys_count() -> int:
+    if not _DEPLOYS_LOG_PATH.exists():
+        return 0
+    return len(_DEPLOYS_LOG_PATH.read_text(encoding="utf-8").splitlines())
+
+
+def _restore_deploys_log(line_count: int | None) -> None:
+    if line_count is None:
+        return
+    if line_count <= 0:
+        if _DEPLOYS_LOG_PATH.exists():
+            _DEPLOYS_LOG_PATH.unlink()
+        return
+    if _DEPLOYS_LOG_PATH.exists():
+        lines = _DEPLOYS_LOG_PATH.read_text(encoding="utf-8").splitlines()
+        kept = lines[:line_count]
+        _DEPLOYS_LOG_PATH.write_text(
+            ("\n".join(kept) + "\n") if kept else "",
+            encoding="utf-8",
+        )
+
+
+def _deploy(
+    service: str,
+    config_changes: list[dict[str, str]],
+    extra_env: dict[str, str],
+    *,
+    skip_docker: bool = False,
+) -> None:
     """Rebuild/recreate service via docker compose and append a DeployEvent to deploys.jsonl."""
-    env = os.environ.copy()
-    env.update(extra_env)
-    _run(
-        [
-            "docker",
-            "compose",
-            "--profile",
-            "app",
-            "up",
-            "-d",
-            "--build",
-            "--no-deps",
-            "--force-recreate",
-            service,
-        ],
-        env=env,
-    )
+    if not skip_docker:
+        env = os.environ.copy()
+        env.update(extra_env)
+        _run(
+            [
+                "docker",
+                "compose",
+                "--profile",
+                "app",
+                "up",
+                "-d",
+                "--build",
+                "--no-deps",
+                "--force-recreate",
+                service,
+            ],
+            env=env,
+        )
     try:
         sha = _run(["git", "rev-parse", "--short", "HEAD"])
     except subprocess.CalledProcessError:
@@ -109,7 +138,7 @@ def _deploy(service: str, config_changes: list[dict[str, str]], extra_env: dict[
     print("Recorded deploy:", event)
 
 
-def _inject_bad_commit() -> None:
+def _inject_bad_commit(*, skip_docker: bool = False) -> None:
     try:
         inside = _run(["git", "rev-parse", "--is-inside-work-tree"])
     except subprocess.CalledProcessError as exc:
@@ -119,12 +148,13 @@ def _inject_bad_commit() -> None:
     if inside != "true":
         raise RuntimeError("Not inside a Git repository.")
 
-    dirty = _run(["git", "status", "--porcelain", str(_PAYMENT_APP_PATH)])
+    dirty = _run(["git", "status", "--porcelain", "--", _PAYMENT_APP_REL])
     if dirty:
         raise RuntimeError(
             f"Uncommitted changes in {_PAYMENT_APP_PATH}; commit or stash before bad_commit."
         )
 
+    deploys_count = _snapshot_deploys_count()
     pre_sha = _run(["git", "rev-parse", "HEAD"])
     src = _PAYMENT_APP_PATH.read_text(encoding="utf-8")
     if _FAST_QUERY not in src:
@@ -137,35 +167,38 @@ def _inject_bad_commit() -> None:
 
     _set_bad_commit_ground_truth_sha(bad_sha)
     state = _load_runner_state()
+    state["deploys_line_count"] = deploys_count
     state["bad_commit"] = {"pre_sha": pre_sha, "bad_sha": _run(["git", "rev-parse", "HEAD"])}
     _save_runner_state(state)
 
-    _deploy("payment", [], {})
+    _deploy("payment", [], {}, skip_docker=skip_docker)
     print(f"Injected bad_commit ({bad_sha}) and redeployed payment.")
 
 
-def _inject_bad_config() -> None:
+def _inject_bad_config(*, skip_docker: bool = False) -> None:
     state = _load_runner_state()
+    state["deploys_line_count"] = _snapshot_deploys_count()
     state["bad_config"] = True
     _save_runner_state(state)
     _deploy(
         "orders",
         [{"key": "DB_POOL_SIZE", "old": "10", "new": "1"}],
         {"DB_POOL_SIZE": "1"},
+        skip_docker=skip_docker,
     )
     print("Injected bad_config (DB_POOL_SIZE=1) and redeployed orders.")
 
 
-def inject(fault_name: str) -> None:
+def inject(fault_name: str, *, skip_docker: bool = False) -> None:
     fault_id = FaultId(fault_name)
     # Reset any previous fault cleanly before applying a new one.
-    reset(quiet=True)
+    reset(quiet=True, skip_docker=skip_docker)
 
     if fault_id == FaultId.BAD_COMMIT:
-        _inject_bad_commit()
+        _inject_bad_commit(skip_docker=skip_docker)
         return
     if fault_id == FaultId.BAD_CONFIG:
-        _inject_bad_config()
+        _inject_bad_config(skip_docker=skip_docker)
         return
 
     gt = _load_ground_truth(fault_id)
@@ -184,14 +217,32 @@ def inject(fault_name: str) -> None:
     print(f"Injected {fault_id.value} via {_CHAOS_STATE_PATH}.")
 
 
-def reset(*, quiet: bool = False) -> None:
+def reset(*, quiet: bool = False, skip_docker: bool = False) -> None:
     _write_chaos_state(ChaosState(fault_id="none", active=False, params={}, since=None))
     runner = _load_runner_state()
+
+    _restore_deploys_log(runner.get("deploys_line_count"))
 
     bad_commit = runner.get("bad_commit")
     if isinstance(bad_commit, dict):
         pre_sha = str(bad_commit.get("pre_sha") or "")
-        if pre_sha:
+        bad_full_sha = str(bad_commit.get("bad_sha") or "")
+        head = _run(["git", "rev-parse", "HEAD"])
+        if pre_sha and bad_full_sha and head == bad_full_sha:
+            # Soft-reset moves only HEAD back to baseline; working tree & other files stay intact.
+            _run(["git", "reset", "--soft", pre_sha])
+            _run(
+                [
+                    "git",
+                    "restore",
+                    f"--source={pre_sha}",
+                    "--staged",
+                    "--worktree",
+                    "--",
+                    _PAYMENT_APP_REL,
+                ]
+            )
+        elif pre_sha:
             _run(
                 [
                     "git",
@@ -232,22 +283,23 @@ def reset(*, quiet: bool = False) -> None:
                     ]
                 )
         _set_bad_commit_ground_truth_sha(None)
-        _run(
-            [
-                "docker",
-                "compose",
-                "--profile",
-                "app",
-                "up",
-                "-d",
-                "--build",
-                "--no-deps",
-                "--force-recreate",
-                "payment",
-            ]
-        )
+        if not skip_docker:
+            _run(
+                [
+                    "docker",
+                    "compose",
+                    "--profile",
+                    "app",
+                    "up",
+                    "-d",
+                    "--build",
+                    "--no-deps",
+                    "--force-recreate",
+                    "payment",
+                ]
+            )
 
-    if runner.get("bad_config") or runner.get("memory_leak"):
+    if (runner.get("bad_config") or runner.get("memory_leak")) and not skip_docker:
         env = os.environ.copy()
         env["DB_POOL_SIZE"] = "10"
         _run(

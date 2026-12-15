@@ -86,6 +86,15 @@ def _is_retryable_status(code: int | None) -> bool:
     return code == 429 or (code is not None and 500 <= code < 600)
 
 
+def _is_daily_quota_error(exc: Exception) -> bool:
+    """Return True when a 429 error body indicates a per-day quota exhaustion."""
+    if _extract_status_code(exc) != 429:
+        return False
+    parts = [str(exc), str(getattr(exc, "message", "")), str(getattr(exc, "details", ""))]
+    text = " ".join(parts).lower()
+    return "perday" in text or "requests per day" in text
+
+
 class LLMClient:
     """Rate-limited, cached, retrying, fallback-aware Gemini client."""
 
@@ -119,6 +128,8 @@ class LLMClient:
         self._last_request_ts: float | None = None
         self._rpd_date: date = self._date_fn()
         self._rpd_count: int = 0
+        self._exhausted_models: set[str] = set()
+        self._load_quota_state_locked(self._rpd_date)
 
     def _get_sdk_client(self) -> Any:
         if self._genai_client is None:
@@ -200,14 +211,67 @@ class LLMClient:
         }
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
+    def _quota_state_path(self) -> Path:
+        return self.settings.llm_cache_dir / "quota_state.json"
+
+    def _load_quota_state_locked(self, today: date) -> None:
+        """Load persisted daily RPD count and exhausted models if date matches today."""
+        path = self._quota_state_path()
+        today_iso = today.isoformat()
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(data, dict) and data.get("date") == today_iso:
+                    self._rpd_date = today
+                    self._rpd_count = max(0, int(data.get("count", 0)))
+                    raw_models = data.get("exhausted_models", [])
+                    self._exhausted_models = (
+                        {str(m) for m in raw_models if m}
+                        if isinstance(raw_models, list)
+                        else set()
+                    )
+                    return
+            except (OSError, ValueError, TypeError):
+                pass
+        self._rpd_date = today
+        self._rpd_count = 0
+        self._exhausted_models = set()
+
+    def _save_quota_state_locked(self) -> None:
+        path = self._quota_state_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "date": self._rpd_date.isoformat(),
+                "count": self._rpd_count,
+                "exhausted_models": sorted(self._exhausted_models),
+            }
+            path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except OSError:
+            logger.warning("Failed to persist quota state to %s", path)
+
+    def _is_model_exhausted(self, model: str) -> bool:
+        with self._lock:
+            today = self._date_fn()
+            if today != self._rpd_date:
+                self._load_quota_state_locked(today)
+            return model in self._exhausted_models
+
+    def _mark_model_exhausted(self, model: str) -> None:
+        with self._lock:
+            today = self._date_fn()
+            if today != self._rpd_date:
+                self._load_quota_state_locked(today)
+            self._exhausted_models.add(model)
+            self._save_quota_state_locked()
+
     def _throttle_and_count(self) -> None:
-        """Enforce LLM_RPM spacing and LLM_RPD daily cap before each live API call."""
+        """Enforce LLM_RPM spacing and persisted LLM_RPD daily cap before each live API call."""
         min_interval = 60.0 / float(self.settings.llm_rpm)
         with self._lock:
             today = self._date_fn()
             if today != self._rpd_date:
-                self._rpd_date = today
-                self._rpd_count = 0
+                self._load_quota_state_locked(today)
             if self._rpd_count >= self.settings.llm_rpd:
                 raise LLMQuotaExhaustedError(
                     f"Daily request cap reached ({self.settings.llm_rpd} RPD)"
@@ -222,6 +286,7 @@ class LLMClient:
 
             self._last_request_ts = now
             self._rpd_count += 1
+            self._save_quota_state_locked()
 
     def _build_config(
         self,
@@ -261,13 +326,16 @@ class LLMClient:
         system_instruction: str | None = None,
         response_schema: Any | None = None,
         temperature: float | None = None,
-        use_cache: bool = True,
+        use_cache: bool | None = None,
     ) -> LLMResponse:
         """Generate content via Gemini with caching, throttling, retries, and fallback."""
         validated_level = self._validate_thinking_level(thinking_level)
         models = self._candidate_models()
+        cache_enabled = (
+            self.settings.llm_cache_enabled if use_cache is None else use_cache
+        )
 
-        if use_cache:
+        if cache_enabled:
             for candidate in models:
                 cache_path = self._cache_path(
                     model=candidate,
@@ -302,7 +370,11 @@ class LLMClient:
         )
 
         last_error: Exception | None = None
+        last_exhausted_model: str | None = None
         for model in models:
+            if self._is_model_exhausted(model):
+                last_exhausted_model = model
+                continue
             for attempt in range(self._max_retries + 1):
                 self._throttle_and_count()
                 t0 = self._clock()
@@ -320,7 +392,7 @@ class LLMClient:
                     output_tokens = candidates_tokens + thoughts_tokens
                     text = getattr(response, "text", None) or ""
 
-                    if use_cache:
+                    if cache_enabled:
                         cache_path = self._cache_path(
                             model=model,
                             messages=messages,
@@ -352,6 +424,13 @@ class LLMClient:
                 except genai_errors.APIError as exc:
                     last_error = exc
                     code = _extract_status_code(exc)
+                    if _is_daily_quota_error(exc):
+                        self._mark_model_exhausted(model)
+                        last_exhausted_model = model
+                        logger.warning(
+                            "Daily quota exhausted for %s; failing over immediately", model
+                        )
+                        break
                     if _is_retryable_status(code) and attempt < self._max_retries:
                         delay = min(self._max_backoff_s, self._base_backoff_s * (2**attempt))
                         delay += self._rng.uniform(0.0, self._jitter_s)
@@ -379,6 +458,12 @@ class LLMClient:
                     )
                     break
 
+        if last_exhausted_model is not None and all(
+            self._is_model_exhausted(m) for m in models
+        ):
+            raise LLMQuotaExhaustedError(
+                f"daily quota exhausted for {last_exhausted_model}"
+            ) from last_error
         raise LLMClientError(f"All models failed ({models}): {last_error}") from last_error
 
 
